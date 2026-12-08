@@ -31,25 +31,12 @@
       background: #f6f6f7; font: 14px system-ui, sans-serif; pointer-events: none; transition: opacity .35s ease; }
     @media (prefers-color-scheme: dark) { #equashion_loading { background: #141416; } }
     #equashion_loading img { width: min(440px, 72vw); height: auto; display: block; }
-    /* Buy Me a Coffee: the egui mug (src/fab.rs) clicks BMC's own chip, which stays out of sight, and
-       the payment panel hangs down from under the mug instead of up from the bottom. BMC ships
-       !important rules and a min-height of 680px, so the min is released here and the height is
-       capped by src/web.rs. dvh, so a phone's own bars do not hide the bottom of it. */
-    #bmc-wbtn { opacity: 0 !important; pointer-events: none !important; }
-    iframe#bmc-iframe, iframe[src*="buymeacoffee.com"] { bottom: auto !important; top: 132px !important; min-height: 0 !important;
-      transform-origin: right top !important; max-height: calc(100vh - 156px) !important; max-height: calc(100dvh - 156px) !important; }
-    @media (min-width: 640px) { iframe#bmc-iframe, iframe[src*="buymeacoffee.com"] { right: 24px !important; } }
-    /* BMC injects an empty thank-you div (no class, no id, position: fixed) that would draw as a stray box. */
-    body > div[style*="position: fixed"]:not([id]):not([class]):not([style*="top: 0"]):not([style*="top:0"]) { display: none !important; }
   </style>
 </head>
 <body>
   <canvas id="equashion_canvas"></canvas>
-  <!-- Buy Me a Coffee: BMC's hosted widget (cdnjs.buymeacoffee.com) is the payment surface, the only
-       third-party request this page makes and only when it loads. The mug, the invitation and the
-       report buttons are egui (src/fab.rs); src/web.rs clicks the widget's own button. To switch
-       handles, change data-id. -->
-  <script data-name="BMC-Widget" data-cfasync="false" src="https://cdnjs.buymeacoffee.com/1.0.0/widget.prod.min.js" data-id="shuff57" data-description="Support me on Buy me a coffee!" data-message="" data-color="#FFE08A" data-position="Right" data-x_margin="18" data-y_margin="18"></script>
+  <!-- Support (src/fab.rs) is drawn in the canvas: its Ko-fi QR code is compiled into the app and
+       Ko-fi is only a link out, so this page loads no third-party script, frame or image. -->
   <div id="equashion_loading"><img src="equashion-loading.svg" alt="Loading equaSHion" width="720" height="220"></div>
 </body>
 </html>

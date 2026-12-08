@@ -1,5 +1,5 @@
 //! The two floating buttons and the panels they open, drawn with egui: Report a Bug (and the
-//! public list of reports, with votes) bottom right, and the Buy Me a Coffee mug top right.
+//! public list of reports, with votes) bottom right, and the Support button top right.
 //!
 //! This is plain egui and knows nothing of the browser. Whatever needs the network, the
 //! clipboard-like DOM or storage is a [`Request`] the browser shell (`web.rs`) carries out and
@@ -7,9 +7,10 @@
 //! work. The API is `docs/issue-reports.md`: `POST /api/issue-reports` files a report,
 //! `GET /api/issue-reports` lists them, `POST /api/issue-reports/vote` votes.
 //!
-//! Buy Me a Coffee's hosted widget is an iframe and cannot be drawn here: the mug is an egui
-//! button that asks the shell to click the widget's own chip (`#bmc-wbtn`), which opens BMC's
-//! payment panel. The widget script is the only DOM left on the page besides the canvas.
+//! Support is ours from end to end: the button opens a small egui panel with a Ko-fi QR code
+//! (`assets/support/ko-fi.png`, compiled in) and a "Support on Ko-fi" button that asks the shell
+//! to open [`KOFI_URL`] in a new tab. No third-party script, frame or image is loaded; Ko-fi is
+//! only ever a link out.
 
 use std::collections::HashSet;
 
@@ -18,7 +19,7 @@ use egui::{
 };
 use serde_json::{Value, json};
 
-use crate::theme::{self, Palette, R_CONTROL, S4, S8, S12, T_CAPTION};
+use crate::theme::{self, Palette, R_CONTROL, S4, S8, S12, S16, T_CAPTION};
 
 /// Screenshots larger than this many characters of data URL are refused (about 1 MB of image).
 pub const MAX_SHOT_CHARS: usize = 1_400_000;
@@ -27,12 +28,16 @@ pub const TITLE_MAX: usize = 100;
 pub const DESC_MAX: usize = 2000;
 /// The set of voted issue ids, in `localStorage`.
 pub const VOTED_KEY: &str = "equashion.voted";
-/// Set in `sessionStorage` once the invitation has been shown.
-pub const INVITE_KEY: &str = "equashion.coffee-invited";
-
-/// How long after the page loads the invitation appears, and how long it stays, seconds.
-const INVITE_DELAY: f64 = 4.0;
-const INVITE_SHOWN: f64 = 10.0;
+/// Where "Support on Ko-fi" goes (a plain link out, opened by the shell with `noopener`).
+pub const KOFI_URL: &str = "https://ko-fi.com/shuff57";
+/// The Support button's accessible name, the panel's heading and the QR code's alt text.
+pub const SUPPORT_LABEL: &str = "Support";
+pub const SUPPORT_HEADING: &str = "Support equaSHion";
+pub const SUPPORT_QR_ALT: &str = "QR code for ko-fi.com/shuff57";
+/// The QR code (our own file, 320 x 320 RGBA PNG), drawn at half size on white.
+const SUPPORT_QR_PNG: &[u8] = include_bytes!("../../../assets/support/ko-fi.png");
+const SUPPORT_QR_SIZE: f32 = 160.0;
+const SUPPORT_PANEL_ID: &str = "equashion-support-panel";
 /// How long "Thank you" stays before the panel closes, seconds.
 const THANKS_SECS: f64 = 2.2;
 
@@ -44,7 +49,9 @@ const SUB_BTN: f32 = 40.0;
 const SUB_GAP: f32 = 12.0;
 const PANEL_W: f32 = 340.0;
 const PANEL_BOTTOM: f32 = 136.0;
-const MUG_TOP: f32 = 80.0;
+const SUPPORT_TOP: f32 = 80.0;
+const SUPPORT_W: f32 = 104.0;
+const SUPPORT_PANEL_W: f32 = 272.0;
 
 /// A kind of report, with raSHio's labels, hints and colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,8 +154,8 @@ pub enum Request {
     RememberVote(String),
     /// Open the browser's image file picker.
     PickScreenshot,
-    /// Click Buy Me a Coffee's own chip.
-    OpenCoffee,
+    /// Open [`KOFI_URL`] in a new tab (`noopener,noreferrer`).
+    OpenKofi,
 }
 
 /// An attached screenshot.
@@ -158,29 +165,16 @@ pub struct Shot {
     pub data_url: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Invite {
-    /// Not offered this session (or the widget is missing).
-    Off,
-    /// Armed; the clock starts on the next frame.
-    Armed,
-    Waiting {
-        show_at: f64,
-    },
-    Shown {
-        until: f64,
-    },
-    Done,
-}
-
 /// Where each piece was drawn last frame, for click-outside tests and the browser's real clicks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rects {
     pub main: Option<Rect>,
     pub list: Option<Rect>,
-    pub mug: Option<Rect>,
+    /// The Support button, its panel and the panel's "Support on Ko-fi" button.
+    pub support: Option<Rect>,
+    pub support_panel: Option<Rect>,
+    pub kofi: Option<Rect>,
     pub panel: Option<Rect>,
-    pub invite: Option<Rect>,
 }
 
 pub struct Fab {
@@ -198,9 +192,13 @@ pub struct Fab {
     voting: HashSet<String>,
     vote_error: Option<(String, String)>,
     focus_title: bool,
-    coffee_available: bool,
-    coffee_clicks: u32,
-    invite: Invite,
+    support_open: bool,
+    /// Move keyboard focus to the panel's Close button, or back to the Support button, next frame.
+    focus_support_close: bool,
+    focus_support_button: bool,
+    /// How many times "Support on Ko-fi" was pressed (the `kofiOpens` hook).
+    kofi_opens: u32,
+    qr: Option<egui::TextureHandle>,
     requests: Vec<Request>,
     rects: Rects,
     browser: String,
@@ -231,9 +229,11 @@ impl Fab {
             voting: HashSet::new(),
             vote_error: None,
             focus_title: false,
-            coffee_available: false,
-            coffee_clicks: 0,
-            invite: Invite::Off,
+            support_open: false,
+            focus_support_close: false,
+            focus_support_button: false,
+            kofi_opens: 0,
+            qr: None,
             requests: Vec::new(),
             rects: Rects::default(),
             browser: String::new(),
@@ -255,25 +255,40 @@ impl Fab {
         self.voted = ids.into_iter().collect();
     }
 
-    /// Buy Me a Coffee's loader is on the page: show the mug.
-    pub fn set_coffee_available(&mut self, on: bool) {
-        self.coffee_available = on;
+    /// Is the Support panel open?
+    pub fn support_is_open(&self) -> bool {
+        self.support_open
     }
 
-    /// Offer the invitation once: it appears a few seconds after the first frame.
-    pub fn arm_invite(&mut self) {
-        if self.coffee_available && self.invite == Invite::Off {
-            self.invite = Invite::Armed;
+    /// How many times "Support on Ko-fi" was pressed.
+    pub fn kofi_opens(&self) -> u32 {
+        self.kofi_opens
+    }
+
+    /// Open or close the Support panel. Opening closes the report panel and moves focus to the
+    /// panel's Close button; closing puts focus back on the Support button.
+    pub fn set_support_open(&mut self, open: bool) {
+        if open == self.support_open {
+            return;
+        }
+        self.support_open = open;
+        if open {
+            self.close();
+            self.focus_support_close = true;
+        } else {
+            self.focus_support_button = true;
         }
     }
 
-    /// The shell found and clicked BMC's chip.
-    pub fn coffee_clicked(&mut self) {
-        self.coffee_clicks += 1;
+    /// What the Support button does.
+    pub fn toggle_support(&mut self) {
+        self.set_support_open(!self.support_open);
     }
 
-    pub fn coffee_clicks(&self) -> u32 {
-        self.coffee_clicks
+    /// Press "Support on Ko-fi": the shell opens [`KOFI_URL`]. The panel stays open.
+    pub fn open_kofi(&mut self) {
+        self.kofi_opens += 1;
+        self.requests.push(Request::OpenKofi);
     }
 
     pub fn is_open(&self) -> bool {
@@ -308,10 +323,6 @@ impl Fab {
         self.voted.contains(id)
     }
 
-    pub fn invite_visible(&self) -> bool {
-        matches!(self.invite, Invite::Shown { .. })
-    }
-
     pub fn screenshot(&self) -> Option<&Shot> {
         self.shot.as_ref()
     }
@@ -327,7 +338,7 @@ impl Fab {
     /// Open the panel on `view`, or close it when it is already showing that view (what the
     /// buttons do).
     pub fn toggle(&mut self, view: View) {
-        self.dismiss_invite();
+        self.support_open = false;
         if self.open && self.view == view {
             self.close();
         } else {
@@ -480,21 +491,9 @@ impl Fab {
         }
     }
 
-    pub fn open_coffee(&mut self) {
-        self.close();
-        self.dismiss_invite();
-        self.requests.push(Request::OpenCoffee);
-    }
-
-    fn dismiss_invite(&mut self) {
-        if !matches!(self.invite, Invite::Off | Invite::Done) {
-            self.invite = Invite::Done;
-        }
-    }
-
     // ---- drawing -------------------------------------------------------------------------------
 
-    /// Draw the buttons, the panel and the invitation over the page. Call before the page's own
+    /// Draw the buttons and the panels over the page. Call before the page's own
     /// panels so Escape and a click outside reach the panel first. `latex` is read only when a
     /// report is sent.
     pub fn ui(&mut self, ctx: &Context, p: &Palette, now: f64, latex: &dyn Fn() -> String) {
@@ -502,20 +501,22 @@ impl Fab {
         let screen = ctx.content_rect();
         let margin = if (640.0..=1024.0).contains(&screen.width()) { MARGIN_MID } else { MARGIN };
 
-        // Escape closes the panel (and the invitation) before the editor sees it; a press
-        // anywhere else on the page closes the panel too.
-        if self.open || self.invite_visible() {
+        // Escape closes a panel before the editor sees it; a press anywhere else on the page
+        // closes it too. Escape on the Support panel puts focus back on the Support button.
+        if self.open || self.support_open {
             let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             if esc {
                 self.close();
-                self.dismiss_invite();
+                self.set_support_open(false);
             }
         }
-        if self.open && ctx.input(|i| i.pointer.any_pressed()) {
+        if (self.open || self.support_open) && ctx.input(|i| i.pointer.any_pressed()) {
             let at = ctx.input(|i| i.pointer.interact_pos());
             let inside = |r: Option<Rect>| r.is_some_and(|r| at.is_some_and(|a| r.contains(a)));
-            if at.is_some() && !inside(self.rects.panel) && !inside(self.rects.main) && !inside(self.rects.list) && !inside(self.rects.mug) {
+            let on_buttons = inside(self.rects.main) || inside(self.rects.list) || inside(self.rects.support);
+            if at.is_some() && !on_buttons && !inside(self.rects.panel) && !inside(self.rects.support_panel) {
                 self.close();
+                self.support_open = false;
             }
         }
 
@@ -525,10 +526,15 @@ impl Fab {
         } else {
             self.rects.panel = None;
         }
-        self.invitation(ctx, p, screen, margin);
+        if self.support_open {
+            self.support_panel(ctx, p, screen, margin);
+        } else {
+            self.rects.support_panel = None;
+            self.rects.kofi = None;
+        }
     }
 
-    /// Time-driven state: the thank-you closing, the invitation's schedule.
+    /// Time-driven state: the thank-you closing.
     fn tick(&mut self, ctx: &Context, now: f64) {
         if let Some(until) = self.thanks_until {
             if now >= until {
@@ -537,19 +543,6 @@ impl Fab {
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
             }
-        }
-        match self.invite {
-            Invite::Armed => {
-                self.invite = Invite::Waiting { show_at: now + INVITE_DELAY };
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(INVITE_DELAY));
-            }
-            Invite::Waiting { show_at } if now >= show_at => {
-                self.invite = Invite::Shown { until: now + INVITE_SHOWN };
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(INVITE_SHOWN));
-            }
-            Invite::Waiting { show_at } => ctx.request_repaint_after(std::time::Duration::from_secs_f64(show_at - now)),
-            Invite::Shown { until } if now >= until => self.invite = Invite::Done,
-            _ => {}
         }
     }
 
@@ -589,55 +582,119 @@ impl Fab {
             self.toggle(View::List);
         }
 
-        if self.coffee_available {
-            let mug_pos = pos2(screen.right() - margin, screen.top() + MUG_TOP);
-            let r = fab_area(ctx, "equashion-fab-mug", mug_pos, Align2::RIGHT_TOP, vec2(SUB_BTN, SUB_BTN), |ui, rect| {
-                let r = ui.interact(rect, ui.id().with("btn"), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Buy me a coffee"));
-                let fill = hover_fill(&r, p.surface, p.control_hover, p.control_active);
-                ui.painter().rect_filled(rect, 12.0, fill);
-                shadow_hint(ui, rect, 12.0);
-                mug_icon(ui, rect.center(), p.text);
-                focus_ring(ui, &r, rect, 12, p);
-                r.on_hover_text("Buy me a coffee").on_hover_cursor(egui::CursorIcon::PointingHand)
+        // Support: a pill with a heart and the word, top right under the header.
+        let support_pos = pos2(screen.right() - margin, screen.top() + SUPPORT_TOP);
+        let open = self.support_open;
+        let r = fab_area(ctx, "equashion-fab-support", support_pos, Align2::RIGHT_TOP, vec2(SUPPORT_W, SUB_BTN), |ui, rect| {
+            let r = ui.interact(rect, ui.id().with("btn"), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, SUPPORT_LABEL));
+            // The ARIA of the web version: aria-expanded, and aria-controls while the panel is in
+            // the tree (an AccessKit relation must name a node that exists).
+            ui.ctx().accesskit_node_builder(r.id, |n| {
+                n.set_expanded(open);
+                if open {
+                    n.set_controls(vec![Id::new(SUPPORT_PANEL_ID).accesskit_id()]);
+                }
             });
-            self.rects.mug = Some(r.rect);
-            if r.clicked() {
-                self.open_coffee();
-            }
-        } else {
-            self.rects.mug = None;
+            let fill = if open { p.control_active } else { hover_fill(&r, p.surface, p.control_hover, p.control_active) };
+            ui.painter().rect_filled(rect, 12.0, fill);
+            shadow_hint(ui, rect, 12.0);
+            let g = ui.painter().layout_no_wrap(SUPPORT_LABEL.to_string(), theme::semibold(13.0), p.text);
+            let heart_w = 14.0;
+            let x0 = rect.center().x - (heart_w + 6.0 + g.size().x) / 2.0;
+            heart_icon(ui, pos2(x0 + heart_w / 2.0, rect.center().y), p.accent);
+            ui.painter().galley(pos2(x0 + heart_w + 6.0, rect.center().y - g.size().y / 2.0).round(), g, p.text);
+            focus_ring(ui, &r, rect, 12, p);
+            r.on_hover_text("Support equaSHion on Ko-fi").on_hover_cursor(egui::CursorIcon::PointingHand)
+        });
+        self.rects.support = Some(r.rect);
+        if self.focus_support_button {
+            r.request_focus();
+            self.focus_support_button = false;
+        }
+        if r.clicked() {
+            self.toggle_support();
         }
     }
 
-    fn invitation(&mut self, ctx: &Context, p: &Palette, screen: Rect, margin: f32) {
-        if !self.invite_visible() || screen.width() < 640.0 {
-            self.rects.invite = None;
-            return;
+    /// The Support panel: hangs down from the Support button. A heading with Close, one line,
+    /// the QR code on white (a code on a dark ground does not scan) and "Support on Ko-fi".
+    fn support_panel(&mut self, ctx: &Context, p: &Palette, screen: Rect, margin: f32) {
+        let qr = self.qr.get_or_insert_with(|| ctx.load_texture("equashion/support-qr", support_qr(), egui::TextureOptions::NEAREST)).clone();
+        let w = SUPPORT_PANEL_W.min(screen.width() - 32.0).max(200.0);
+        let top = screen.top() + SUPPORT_TOP + SUB_BTN + S8;
+        let max_h = (screen.bottom() - top - S16).max(160.0);
+        let pos = pos2(screen.right() - margin, top);
+        let (mut close, mut kofi) = (false, None::<Rect>);
+        let mut kofi_clicked = false;
+        let out = Area::new(Id::new(SUPPORT_PANEL_ID))
+            .order(Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(pos)
+            .accessible_name(SUPPORT_HEADING)
+            .role(egui::accesskit::Role::Dialog)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style())
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(12)
+                    .inner_margin(Margin::symmetric(16, 14))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 32.0);
+                        egui::ScrollArea::vertical().max_height(max_h - 28.0).auto_shrink([true, true]).show(ui, |ui| {
+                            ui.set_width(w - 32.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(SUPPORT_HEADING).font(theme::semibold(16.0)).color(p.text));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let r = ui.add(egui::Button::new(RichText::new("\u{00d7}").size(18.0).color(p.muted)).frame(false));
+                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close support panel"));
+                                    if self.focus_support_close {
+                                        r.request_focus();
+                                        self.focus_support_close = false;
+                                    }
+                                    close = r.clicked();
+                                });
+                            });
+                            ui.add_space(S4);
+                            ui.add(
+                                egui::Label::new(RichText::new("Scan to support on your phone, or open Ko-fi here.").size(13.0).color(p.text)).wrap(),
+                            );
+                            ui.add_space(S8);
+                            ui.vertical_centered(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(vec2(SUPPORT_QR_SIZE + 12.0, SUPPORT_QR_SIZE + 12.0), Sense::hover());
+                                ui.painter().rect_filled(rect, R_CONTROL, Color32::WHITE);
+                                ui.put(
+                                    Rect::from_center_size(rect.center(), vec2(SUPPORT_QR_SIZE, SUPPORT_QR_SIZE)),
+                                    egui::Image::new((qr.id(), vec2(SUPPORT_QR_SIZE, SUPPORT_QR_SIZE))).alt_text(SUPPORT_QR_ALT),
+                                );
+                            });
+                            ui.add_space(S12);
+                            let label = "Support on Ko-fi";
+                            let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, label));
+                            let fill = hover_fill(&r, p.accent, p.accent_hover, p.accent_pressed);
+                            ui.painter().rect_filled(rect, R_CONTROL, fill);
+                            let g = ui.painter().layout_no_wrap(label.to_string(), theme::semibold(13.0), p.on_accent);
+                            ui.painter().galley((rect.center() - g.size() / 2.0).round(), g, p.on_accent);
+                            if r.has_focus() {
+                                ui.painter().rect_stroke(rect, R_CONTROL, Stroke::new(2.0, p.strong), StrokeKind::Outside);
+                            }
+                            kofi = Some(rect);
+                            kofi_clicked =
+                                r.on_hover_text("ko-fi.com/shuff57, in a new tab").on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        });
+                    });
+            });
+        if self.rects.support_panel.is_none_or(|old| (old.height() - out.response.rect.height()).abs() > 0.5) {
+            ctx.request_repaint();
         }
-        let w = 260.0_f32.min(screen.width() - 108.0);
-        let right = margin + SUB_BTN + S12;
-        let pos = pos2(screen.right() - right, screen.top() + MUG_TOP);
-        let out = Area::new(Id::new("equashion-invite")).order(Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(pos).show(ctx, |ui| {
-            Frame::popup(ui.style())
-                .fill(p.surface)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(12)
-                .inner_margin(Margin::symmetric(14, 12))
-                .show(ui, |ui| {
-                    ui.set_width(w - 28.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("If equaSHion saved you time, please consider buying me a coffee. Thank you.").size(13.0).color(p.text),
-                        )
-                        .wrap()
-                        .sense(Sense::click()),
-                    )
-                })
-        });
-        self.rects.invite = Some(out.response.rect);
-        if out.inner.inner.clicked() || out.response.clicked() {
-            self.open_coffee();
+        self.rects.support_panel = Some(out.response.rect);
+        self.rects.kofi = kofi;
+        if kofi_clicked {
+            self.open_kofi();
+        }
+        if close {
+            self.set_support_open(false);
         }
     }
 
@@ -1090,21 +1147,45 @@ fn list_icon(ui: &Ui, c: Pos2, col: Color32) {
     }
 }
 
-/// A mug with a handle and two wisps of steam (24 units wide, 1 point per unit).
-fn mug_icon(ui: &Ui, c: Pos2, col: Color32) {
-    let at = |x: f32, y: f32| pos2(c.x + (x - 12.0) * 0.92, c.y + (y - 12.0) * 0.92);
-    let s = Stroke::new(1.5, col);
-    let painter = ui.painter();
-    painter.rect_stroke(Rect::from_min_max(at(3.2, 8.6), at(15.6, 18.4)), 2.0, s, StrokeKind::Middle);
-    let handle: Vec<Pos2> = (0..=10)
-        .map(|k| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * k as f32 / 10.0;
-            at(15.4 + 3.0 * a.cos(), 13.9 + 3.3 * a.sin())
-        })
-        .collect();
-    painter.add(egui::Shape::line(handle, s));
-    for x in [8.4, 11.7] {
-        painter.line_segment([at(x, 5.6), at(x, 1.4)], Stroke::new(1.5, col.gamma_multiply(0.8)));
+/// A heart outline (the classic parametric curve), about 14 points wide, centred on `c`. Drawn
+/// as two open halves that meet at the dip and the point, so neither cusp gets a mitre spike.
+fn heart_icon(ui: &Ui, c: Pos2, col: Color32) {
+    let k = 14.0 / 34.0;
+    let at = |i: i32| {
+        let t = std::f32::consts::TAU * i as f32 / 48.0;
+        let x = 16.0 * t.sin().powi(3);
+        let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+        pos2(c.x + x * k, c.y - (y + 2.5) * k)
+    };
+    for half in [0..=24, 24..=48] {
+        ui.painter().add(egui::Shape::line(half.map(at).collect(), Stroke::new(1.6, col)));
+    }
+}
+
+/// The Ko-fi QR code as an egui image (decoded from the PNG compiled into the app).
+pub fn support_qr() -> egui::ColorImage {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(SUPPORT_QR_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let decoded = decoder.read_info().and_then(|mut r| {
+        let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
+        let info = r.next_frame(&mut buf)?;
+        buf.truncate(info.buffer_size());
+        Ok((info, buf))
+    });
+    match decoded {
+        Ok((info, buf)) => {
+            let size = [info.width as usize, info.height as usize];
+            match info.color_type {
+                png::ColorType::Rgba => egui::ColorImage::from_rgba_unmultiplied(size, &buf),
+                png::ColorType::Rgb => egui::ColorImage::from_rgb(size, &buf),
+                png::ColorType::GrayscaleAlpha => {
+                    let rgba: Vec<u8> = buf.as_chunks::<2>().0.iter().flat_map(|&[g, a]| [g, g, g, a]).collect();
+                    egui::ColorImage::from_rgba_unmultiplied(size, &rgba)
+                }
+                _ => egui::ColorImage::from_gray(size, &buf),
+            }
+        }
+        Err(_) => egui::ColorImage::filled([1, 1], Color32::WHITE),
     }
 }
 
@@ -1176,6 +1257,30 @@ mod tests {
         assert!(f.take_requests().is_empty());
         let ListState::Loaded(items) = f.list() else { panic!("not loaded") };
         assert_eq!(items[0].votes, 3);
+    }
+
+    #[test]
+    fn the_support_qr_is_our_own_320_px_png_with_dark_modules_on_white() {
+        let img = support_qr();
+        assert_eq!(img.size, [320, 320]);
+        let dark = img.pixels.iter().filter(|c| c.r() < 64 && c.a() > 200).count();
+        let light = img.pixels.iter().filter(|c| c.r() > 192 && c.a() > 200).count();
+        assert!(dark > 1000 && light > 1000, "dark {dark}, light {light}");
+    }
+
+    #[test]
+    fn support_opens_closes_and_asks_the_shell_to_open_kofi() {
+        let mut f = Fab::new();
+        f.toggle(View::Form);
+        f.toggle_support();
+        assert!(f.support_is_open() && !f.is_open(), "Support closes the report panel");
+        f.open_kofi();
+        assert_eq!(f.take_requests(), vec![Request::OpenKofi]);
+        assert_eq!(f.kofi_opens(), 1);
+        assert!(f.support_is_open(), "the panel stays open after the link");
+        f.toggle(View::Form);
+        assert!(!f.support_is_open() && f.is_open(), "the report panel closes Support");
+        assert!(KOFI_URL == "https://ko-fi.com/shuff57");
     }
 
     #[test]

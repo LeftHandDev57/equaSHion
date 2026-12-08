@@ -556,15 +556,128 @@ fn a_report_is_queued_with_the_equation_in_it() {
 }
 
 #[test]
-fn the_mug_needs_the_widget_and_asks_the_shell_to_click_it() {
-    use equashion_web::fab::Request;
+fn the_support_button_opens_a_kofi_panel_with_its_own_qr_code() {
+    use egui_kittest::kittest::NodeT;
+    use equashion_web::fab::{KOFI_URL, Request, SUPPORT_HEADING, SUPPORT_QR_ALT};
     let mut h = fab_harness();
-    assert!(h.query_by_label("Buy me a coffee").is_none(), "no widget, no mug");
-    h.state_mut().fab_mut().set_coffee_available(true);
+    // Always there (nothing to load), top right under the header, and closed.
+    let r = h.state().fab().rects().support.expect("support button");
+    assert!((1280.0 - r.right() - 24.0).abs() < 1.5 && r.top() >= 64.0 && r.top() < 100.0, "{r:?}");
+    assert!(!h.state().fab().support_is_open());
+    {
+        let b = h.get_by_label("Support");
+        let n = b.accesskit_node();
+        assert_eq!(n.data().is_expanded(), Some(false), "aria-expanded=false");
+        assert!(n.data().controls().is_empty(), "no relation to a panel that is not there");
+    }
+    assert!(h.query_by_label(SUPPORT_HEADING).is_none());
+
+    // Open: heading, QR (alt text), the Ko-fi button, focus on Close.
+    h.get_by_label("Support").click();
     h.run();
-    h.get_by_label("Buy me a coffee").click();
+    assert!(h.state().fab().support_is_open());
+    {
+        let b = h.get_by_label("Support");
+        let n = b.accesskit_node();
+        assert_eq!(n.data().is_expanded(), Some(true), "aria-expanded=true");
+        let panel = n.controls().next().expect("controlled panel");
+        assert_eq!(panel.label().as_deref(), Some(SUPPORT_HEADING), "aria-controls points at the panel");
+    }
+    // The dialog is named by its heading: two nodes, the panel and the heading text.
+    assert_eq!(h.query_all_by_label(SUPPORT_HEADING).count(), 2);
+    h.get_by_label(SUPPORT_QR_ALT);
+    assert!(h.get_by_label("Close support panel").is_focused(), "focus moves to Close");
+    let panel = h.state().fab().rects().support_panel.expect("panel");
+    assert!(panel.top() > r.bottom() && panel.right() <= 1280.0 - 20.0, "hangs down from the button: {panel:?}");
+
+    // Support on Ko-fi asks the shell to open the link; the panel stays.
+    h.get_by_label("Support on Ko-fi").click();
     h.run();
-    assert_eq!(h.state_mut().fab_mut().take_requests(), vec![Request::OpenCoffee]);
+    assert_eq!(h.state_mut().fab_mut().take_requests(), vec![Request::OpenKofi]);
+    assert_eq!(KOFI_URL, "https://ko-fi.com/shuff57");
+    assert!(h.state().fab().support_is_open());
+
+    // Escape closes it and puts focus back on the button.
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    assert!(!h.state().fab().support_is_open());
+    assert!(h.get_by_label("Support").is_focused(), "Escape returns focus to Support");
+
+    // Close does the same.
+    h.get_by_label("Support").click();
+    h.run();
+    h.get_by_label("Close support panel").click();
+    h.run();
+    h.run();
+    assert!(!h.state().fab().support_is_open());
+    assert!(h.get_by_label("Support").is_focused(), "Close returns focus to Support");
+
+    // The button toggles, and the report panel and Support never show together.
+    h.get_by_label("Support").click();
+    h.run();
+    h.get_by_label("Report a Bug").click();
+    h.run();
+    assert!(h.state().fab().is_open() && !h.state().fab().support_is_open());
+    h.get_by_label("Support").click();
+    h.run();
+    assert!(!h.state().fab().is_open() && h.state().fab().support_is_open());
+    h.get_by_label("Support").click();
+    h.run();
+    assert!(!h.state().fab().support_is_open(), "the button toggles");
+}
+
+#[test]
+fn the_support_button_fits_beside_the_page_at_700_and_390_px() {
+    for w in [700.0, 390.0] {
+        let mut h = harness_at(w);
+        let r = h.state().fab().rects().support.expect("support button");
+        assert!(r.left() >= 0.0 && r.right() <= w, "{w}: {r:?}");
+        h.state_mut().fab_mut().set_support_open(true);
+        h.run();
+        h.run();
+        let p = h.state().fab().rects().support_panel.expect("panel");
+        assert!(p.left() >= 0.0 && p.right() <= w, "{w}: panel {p:?}");
+        h.get_by_label("Support on Ko-fi");
+    }
+}
+
+/// Nothing in the repository still points at the old coffee widget. The words are put together
+/// here so this file does not match itself.
+#[test]
+fn nothing_mentions_the_old_coffee_widget() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let words = [
+        ["buy", "me", "acoffee"].concat(),
+        ["buy me", " a coffee"].concat(),
+        ["BMC", "-Widget"].concat(),
+        ["bmc", "-"].concat(),
+        ["bmc", ".js"].concat(),
+    ];
+    // Old browser snapshots (.playwright-cli) are left as they are; build output is not ours.
+    let skip = [".git", "target", "dist", "node_modules", ".playwright-cli", "out"];
+    let mut stack = vec![root.clone()];
+    let mut checked = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read_dir").flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !skip.contains(&name.as_str()) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            // Text files only: fonts, images and the demo video are skipped.
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            checked += 1;
+            let lower = text.to_lowercase();
+            for w in &words {
+                assert!(!lower.contains(&w.to_lowercase()), "{} still mentions {w:?}", path.display());
+            }
+        }
+    }
+    assert!(checked > 50, "only {checked} files read");
 }
 
 #[test]

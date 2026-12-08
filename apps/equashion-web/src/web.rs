@@ -34,18 +34,18 @@
 //! | `reportSubmit()` | presses Send report (an empty title or description is refused in the panel) |
 //! | `reportVote(id)` | presses Vote on that issue |
 //! | `reportState()` | `{open, view, kind, busy, error, thanks, list, listError, items: [{id, kind, title, status, votes, voted}]}` |
-//! | `fabRects()` | `{main, list, mug, panel, invite}`, each `{x, y, w, h}` in CSS pixels or `null` (for real clicks) |
-//! | `coffeeClicks()` | how many times the mug has clicked Buy Me a Coffee's own button |
-//! | `coffeeOpen()` | presses the mug |
+//! | `fabRects()` | `{main, list, panel, support, supportPanel, kofi}`, each `{x, y, w, h}` in CSS pixels or `null` (for real clicks) |
+//! | `supportShow(on)` | opens or closes the Support panel (not a toggle) |
+//! | `supportState()` | `{open, kofiOpens}`: whether the Support panel is open, how many times "Support on Ko-fi" was pressed |
 //! | `replayLogo()` | plays the header wordmark again |
 //! | `ready` | `true` once the hooks are installed |
 //!
 //! The app state is shared with the hooks through `Rc<RefCell<..>>`: JavaScript calls run
 //! between frames on the one wasm thread, so a hook never meets a frame in progress.
 //!
-//! The report panel, the list of reports and the coffee mug are egui (`fab.rs`); this file does
-//! what the browser has to: `fetch` for `/api/issue-reports`, `localStorage` and `sessionStorage`,
-//! the image file picker and image paste, and clicking Buy Me a Coffee's own button.
+//! The report panel, the list of reports and the Support panel are egui (`fab.rs`); this file does
+//! what the browser has to: `fetch` for `/api/issue-reports`, `localStorage`, the image file
+//! picker and image paste, and opening the Ko-fi link in a new tab.
 //!
 //! Clipboard writes are done here (`write_clipboard`): text kinds through a `copy` event
 //! (`execCommand('copy')`, which keeps `text/html` as written), then the async Clipboard API;
@@ -166,6 +166,11 @@ impl eframe::App for WebApp {
             });
         }
         for r in fab_requests {
+            // Opened here, inside the frame that handled the click, not in a spawned future.
+            if r == Request::OpenKofi {
+                open_kofi();
+                continue;
+            }
             let (a, c) = (self.shared.clone(), ui.ctx().clone());
             wasm_bindgen_futures::spawn_local(async move {
                 run_fab_request(a, c, r).await;
@@ -631,18 +636,25 @@ fn install_hooks(s: Shared, ctx: egui::Context) -> Result<(), JsValue> {
     set(&obj, "fabRects", f.as_ref())?;
     f.forget();
 
-    let a = s.clone();
-    let f = Closure::<dyn Fn() -> u32>::new(move || with(&a, |app| app.fab().coffee_clicks()));
-    set(&obj, "coffeeClicks", f.as_ref())?;
-    f.forget();
-
     let (a, c) = (s.clone(), ctx.clone());
-    let f = Closure::<dyn Fn() -> bool>::new(move || {
-        with(&a, |app| app.fab_mut().open_coffee());
+    let f = Closure::<dyn Fn(bool) -> bool>::new(move |on: bool| {
+        with(&a, |app| app.fab_mut().set_support_open(on));
         c.request_repaint();
         true
     });
-    set(&obj, "coffeeOpen", f.as_ref())?;
+    set(&obj, "supportShow", f.as_ref())?;
+    f.forget();
+
+    let a = s.clone();
+    let f = Closure::<dyn Fn() -> JsValue>::new(move || {
+        with(&a, |app| {
+            let o = Object::new();
+            let _ = set(&o, "open", &JsValue::from_bool(app.fab().support_is_open()));
+            let _ = set(&o, "kofiOpens", &JsValue::from_f64(f64::from(app.fab().kofi_opens())));
+            JsValue::from(o)
+        })
+    });
+    set(&obj, "supportState", f.as_ref())?;
     f.forget();
 
     let (a, c) = (s.clone(), ctx.clone());
@@ -679,7 +691,7 @@ fn report_js(app: &mut Showcase) -> Result<JsValue, JsValue> {
     Ok(out.into())
 }
 
-// ---- the report panel and the mug: what the browser has to do ---------------------------------
+// ---- the report panel and Support: what the browser has to do ---------------------------------
 
 fn rect_js(r: egui::Rect) -> Result<JsValue, JsValue> {
     let o = Object::new();
@@ -692,7 +704,9 @@ fn rect_js(r: egui::Rect) -> Result<JsValue, JsValue> {
 fn fab_rects_js(f: &fab::Fab) -> Result<JsValue, JsValue> {
     let r = f.rects();
     let o = Object::new();
-    for (k, v) in [("main", r.main), ("list", r.list), ("mug", r.mug), ("panel", r.panel), ("invite", r.invite)] {
+    for (k, v) in
+        [("main", r.main), ("list", r.list), ("panel", r.panel), ("support", r.support), ("supportPanel", r.support_panel), ("kofi", r.kofi)]
+    {
         let v = match v {
             Some(v) => rect_js(v)?,
             None => JsValue::NULL,
@@ -737,10 +751,6 @@ fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
 }
 
-fn session_storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.session_storage().ok().flatten()
-}
-
 fn read_voted() -> Vec<String> {
     local_storage()
         .and_then(|s| s.get_item(fab::VOTED_KEY).ok().flatten())
@@ -749,7 +759,7 @@ fn read_voted() -> Vec<String> {
 }
 
 /// Tell the report panel what it needs from the page: the browser, the address, the votes this
-/// browser cast, whether Buy Me a Coffee's widget is on the page and whether to invite once.
+/// browser cast.
 fn setup_fab(shared: &Shared) {
     let Some(window) = web_sys::window() else { return };
     let Ok(mut app) = shared.try_borrow_mut() else { return };
@@ -758,15 +768,6 @@ fn setup_fab(shared: &Shared) {
     let f = app.fab_mut();
     f.set_environment(&ua, &href);
     f.set_voted(read_voted());
-    let widget = window.document().is_some_and(|d| d.query_selector("script[data-name=\"BMC-Widget\"]").ok().flatten().is_some());
-    f.set_coffee_available(widget);
-    // Once per browser session: a failing sessionStorage means no invitation.
-    if let Some(s) = session_storage()
-        && s.get_item(fab::INVITE_KEY).ok().flatten().is_none()
-        && s.set_item(fab::INVITE_KEY, "1").is_ok()
-    {
-        f.arm_invite();
-    }
 }
 
 fn now(ctx: &egui::Context) -> f64 {
@@ -822,7 +823,7 @@ async fn run_fab_request(s: Shared, ctx: egui::Context, r: Request) {
             }
         }
         Request::PickScreenshot => pick_screenshot(s.clone(), ctx.clone()),
-        Request::OpenCoffee => open_coffee(s.clone(), ctx.clone()).await,
+        Request::OpenKofi => open_kofi(),
     }
     ctx.request_repaint();
 }
@@ -938,32 +939,10 @@ async fn sleep_ms(ms: i32) {
     let _ = JsFuture::from(p).await;
 }
 
-/// Click Buy Me a Coffee's own button. Its loader is async, so a fast click waits for the chip
-/// (up to 5 s; with no network nothing happens). BMC sets the panel's height from the window on
-/// every open, so the cap is re-applied for a few frames.
-async fn open_coffee(shared: Shared, ctx: egui::Context) {
-    let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
-    for _ in 0..50 {
-        if let Some(chip) = document.get_element_by_id("bmc-wbtn").and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
-            chip.click();
-            if let Ok(mut app) = shared.try_borrow_mut() {
-                app.fab_mut().coffee_clicked();
-            }
-            ctx.request_repaint();
-            for _ in 0..10 {
-                cap_coffee_panel(&document);
-                sleep_ms(16).await;
-            }
-            return;
-        }
-        sleep_ms(100).await;
+/// Open the Ko-fi page in a new tab, like a link with `target="_blank" rel="noopener noreferrer"`.
+/// With `noopener` the browser returns null even when the tab opened, so the result is not read.
+fn open_kofi() {
+    if let Some(w) = web_sys::window() {
+        let _ = w.open_with_url_and_target_and_features(fab::KOFI_URL, "_blank", "noopener,noreferrer");
     }
-}
-
-/// The room left below the mug, not a share of the window: the panel hangs from 132 px.
-fn cap_coffee_panel(document: &web_sys::Document) {
-    let Some(frame) = document.get_element_by_id("bmc-iframe").and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) else { return };
-    let inner = web_sys::window().and_then(|w| w.inner_height().ok()).and_then(|v| v.as_f64()).unwrap_or(800.0);
-    let cap = (inner - 156.0).clamp(240.0, 560.0);
-    let _ = frame.style().set_property("height", &format!("{cap}px"));
 }

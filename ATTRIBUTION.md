@@ -19,6 +19,7 @@ carried over; the font files are byte-identical to WordCraft's `assets/fonts/`.
 | `assets/fonts/OFL-Inter.txt` | (licence text) | upstream project | — | |
 | `assets/fonts/OFL-Geist.txt` | (licence text) | the `OFL.txt` of the same release | — | |
 | `assets/fonts/OFL-STIXTwoMath.txt` | (licence text) | Fedora `stix-fonts` package (`/usr/share/licenses/stix-fonts/OFL.txt`) | — | |
+| `assets/support/ko-fi.png` | shuff57 (the author) | own work, copied unmodified from inishial's `public/support/ko-fi.png` | MIT OR Apache-2.0, as the code | Ko-fi QR code in the web page's Support panel, 1.8 KB |
 
 WordCraft's table credits the Source Serif 4 files jointly with Source Sans 3 ("Paul D. Hunt /
 Frank Grießhammer"); Source Sans 3 is not bundled here, so only the Source Serif designer is
@@ -29,9 +30,11 @@ The OMML samples in `corpus/omml/` are copied from the WordCraft and DeckCraft t
 typed equations in `corpus/equations.tsv` and the generated files in `tests/golden/` are
 original to this repository.
 
-## Buy Me a Coffee
+## Support (Ko-fi)
 
-The page loads Buy Me a Coffee's hosted widget (`https://cdnjs.buymeacoffee.com/1.0.0/widget.prod.min.js`)
-for the mug button. It is a third-party script and the only third-party request the page makes;
-it is loaded from `apps/equashion-web/index.html`. The egui mug button (`apps/equashion-web/src/fab.rs`)
-and its icon shapes are the author's own, ported from the inishial repository (`public/bmc.js`).
+`assets/support/ko-fi.png` is the author's own QR code for `https://ko-fi.com/shuff57` (320 x 320
+PNG), byte-identical to inishial's `public/support/ko-fi.png`. It is compiled into the web app and
+drawn in the Support panel. The page loads nothing from Ko-fi: no script, frame or image; the
+"Support on Ko-fi" button only opens the link in a new tab. The Support button, its heart icon and
+the panel (`apps/equashion-web/src/fab.rs`) are the author's own, following inishial's
+`public/support.js`.

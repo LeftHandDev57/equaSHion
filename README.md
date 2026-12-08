@@ -67,12 +67,16 @@ canvas. Every palette face is rendered by equashion-render, not by egui's fonts.
   most). No sign-in. The report carries the equation in the editor, the browser and the page
   address. In the list each issue shows its status and has a Vote button. Reports become GitHub
   issues; see [docs/issue-reports.md](docs/issue-reports.md).
-- **Buy me a coffee**: a mug button top right, just under the header, ported from inishial. It
-  opens Buy Me a Coffee's hosted panel (`data-id="shuff57"`) hanging down from the button, and a
-  one-line invitation shows once per session for ten seconds. This is the only third-party
-  request the page makes (`cdnjs.buymeacoffee.com`, loaded from `index.html`); with the network
-  off the button does nothing. `apps/equashion-web/src/fab.rs` holds the behaviour. To use
-  another handle, change `data-id` in `index.html`.
+- **Support**: a "Support" button with a heart, top right just under the header. It opens a small
+  panel hanging down from the button: "Support equaSHion", a QR code for `ko-fi.com/shuff57` and
+  a **Support on Ko-fi** button that opens https://ko-fi.com/shuff57 in a new tab (`noopener`).
+  Nothing is loaded from Ko-fi or anyone else: the QR code is our own image
+  (`assets/support/ko-fi.png`, compiled into the app) and Ko-fi is only a link out, so the page makes
+  no third-party request. Escape or Close (×) closes the panel and puts keyboard focus back on the
+  button; opening it moves focus to Close. The button reports expanded / collapsed and the panel
+  it controls to AccessKit (checked by egui_kittest); the page itself is a canvas, so there is no
+  DOM `aria-expanded`. `apps/equashion-web/src/fab.rs` holds the behaviour; to use another
+  handle, change `KOFI_URL` there and replace the QR image.
 
 ### What each Copy button puts on the clipboard
 
@@ -189,7 +193,7 @@ page exposes test hooks on `window.equashion` (the full table is at the top of
 `examples()`, `loadExample(idOrName)`, `selftest()`, `galleryCount()`, `activeTab()` (always
 `editor`), `setTab(name)` (accepted and ignored), `showAbout(on)`,
 `setDisclosures(more, paste, howto)`, `unknownCommands()`, `theme()`, `themePreference()`,
-`setTheme(name)` and `ready`.
+`setTheme(name)`, `supportShow(on)`, `supportState()` and `ready`.
 
 The smoke test uses its own playwright-cli session (`equashion`). It checks the hooks and every
 Copy payload (MathML that starts with the exact header, parses with the browser's XML parser with

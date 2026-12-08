@@ -177,13 +177,23 @@ fab_rect() { pw --raw eval "() => { const r = window.equashion.fabRects()['$1'];
 click_at() { pw mousemove "$1" "$2" >/dev/null; frames 2; pw mousedown >/dev/null; pw mouseup >/dev/null; frames 8; }
 check "the report button is bottom right" "(() => { const r = eq.fabRects().main; if (!r) return 'no button'; return (r.w === 48 && r.h === 48 && Math.abs(innerWidth - (r.x + r.w) - 24) < 1.5 && Math.abs(innerHeight - (r.y + r.h) - 24) < 1.5) || r; })()"
 check "both buttons are showing and there is no menu" "(() => { const r = eq.fabRects(); return (r.main && r.list && r.list.w === 40 && r.list.y + r.list.h < r.main.y && r.panel === null && eq.reportState().open === false) || r; })()"
-# Buy Me a Coffee: the mug is egui and clicks BMC's own chip. BMC's widget loads from its CDN, so
-# the click is only checked to land when the chip exists; with no network it must do nothing.
-check "the coffee button is top right, under the header" "(() => { const r = eq.fabRects().mug; if (!r) return 'no coffee button'; return (r.w === 40 && r.y >= 64 && r.y < 100 && Math.abs(innerWidth - (r.x + r.w) - 24) < 1.5) || r; })()"
-check "the coffee button opens BMC's panel downward when the widget loaded" "(async () => { const chip = await (async () => { for (let i = 0; i < 40; i++) { const c = document.getElementById('bmc-wbtn'); if (c) return c; await new Promise(r => setTimeout(r, 100)); } return null; })(); eq.coffeeOpen(); await new Promise(r => setTimeout(r, 800)); if (!chip) return eq.coffeeClicks() === 0 || 'clicked with no chip'; const f = document.getElementById('bmc-iframe'); if (!f) return 'no panel'; const r = f.getBoundingClientRect(), m = eq.fabRects().mug; return (eq.coffeeClicks() >= 1 && getComputedStyle(chip).opacity === '0' && r.top > m.y + m.h && r.bottom <= innerHeight) || [eq.coffeeClicks(), r.top, r.bottom, innerHeight]; })()"
-# BMC puts a click-catching overlay under its panel: the first click outside only closes the panel.
-BMC_OPEN="$(pw --raw eval "() => { const f = document.getElementById('bmc-iframe'); return !!f && f.getBoundingClientRect().height > 0; }")"
-if [ "$BMC_OPEN" = "true" ]; then click_at 640 32; fi
+# Support (egui): a button top right under the header opens a panel with our own Ko-fi QR code and
+# a "Support on Ko-fi" button. The page loads nothing from anyone else, so every resource it
+# fetched is same-origin. window.open is stubbed to record the real click on the Ko-fi button.
+check "the page loaded only same-origin resources" "(() => { const other = performance.getEntriesByType('resource').map(e => e.name).filter(n => new URL(n).origin !== location.origin); return other.length === 0 || other; })()"
+check "the Support button is top right, under the header" "(() => { const r = eq.fabRects().support; if (!r) return 'no Support button'; return (r.h === 40 && r.y >= 64 && r.y < 100 && Math.abs(innerWidth - (r.x + r.w) - 24) < 1.5 && eq.supportState().open === false) || r; })()"
+read -r SX SY <<<"$(fab_rect support)"
+[ "$SX" != "none" ] || fail "no Support button rect"
+click_at "$SX" "$SY"
+check "Support opens its panel downward from the button" "(() => { const r = eq.fabRects(), s = eq.supportState(); return (s.open && r.supportPanel && r.kofi && r.supportPanel.y > r.support.y + r.support.h && r.supportPanel.y + r.supportPanel.h <= innerHeight && r.panel === null) || [s, r]; })()"
+pw screenshot --filename "$OUT/support.png" >/dev/null
+pw eval "() => { window.__opened = []; window.open = (...a) => { window.__opened.push(a); return null; }; return true; }" >/dev/null
+read -r KX KY <<<"$(fab_rect kofi)"
+click_at "$KX" "$KY"
+check "Support on Ko-fi opens ko-fi.com/shuff57 in a new tab with noopener" "(() => { const o = window.__opened; return (o.length === 1 && o[0][0] === 'https://ko-fi.com/shuff57' && o[0][1] === '_blank' && /noopener/.test(o[0][2]) && eq.supportState().kofiOpens === 1 && eq.supportState().open) || [o, eq.supportState()]; })()"
+pw press Escape >/dev/null
+frames 6
+check "Escape closes the Support panel" "eq.supportState().open === false && eq.fabRects().supportPanel === null || eq.fabRects()"
 read -r CX CY <<<"$(fab_rect main)"
 [ "$CX" != "none" ] || fail "no report button rect"
 click_at "$CX" "$CY"

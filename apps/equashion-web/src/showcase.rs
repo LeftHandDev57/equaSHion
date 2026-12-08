@@ -119,7 +119,7 @@ pub struct Showcase {
     theme: ThemePref,
     /// The animated wordmark in the header.
     logo: Logo,
-    /// Report a Bug, the list of reports and the Buy Me a Coffee mug.
+    /// Report a Bug, the list of reports and the Support button.
     fab: Fab,
     reduced_motion: bool,
     /// Fonts and styles must be (re)installed on the context.
@@ -194,7 +194,7 @@ impl Showcase {
         }
     }
 
-    /// The report buttons, their panel and the coffee mug (state, and the requests the browser
+    /// The report buttons, their panel and the Support panel (state, and the requests the browser
     /// shell carries out).
     pub fn fab(&self) -> &Fab {
         &self.fab
