@@ -67,7 +67,8 @@ canvas. Every palette face is rendered by equashion-render, not by egui's fonts.
   most). No sign-in. The report carries the equation in the editor, the browser and the page
   address. In the list each issue shows its status and has a Vote button. Reports become GitHub
   issues; see [docs/issue-reports.md](docs/issue-reports.md).
-- **Support**: a "Support" button with a heart, top right just under the header. It opens a small
+- **Support**: a "Support" button with a heart, top right just under the header (just the heart
+  when the window is too narrow for the word beside the page column). It opens a small
   panel hanging down from the button: "Support equaSHion", a QR code for `ko-fi.com/shuff57` and
   a **Support on Ko-fi** button that opens https://ko-fi.com/shuff57 in a new tab (`noopener`).
   Nothing is loaded from Ko-fi or anyone else: the QR code is our own image

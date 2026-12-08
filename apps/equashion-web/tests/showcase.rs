@@ -562,6 +562,7 @@ fn the_support_button_opens_a_kofi_panel_with_its_own_qr_code() {
     let mut h = fab_harness();
     // Always there (nothing to load), top right under the header, and closed.
     let r = h.state().fab().rects().support.expect("support button");
+    assert!((r.width() - 104.0).abs() < 0.5, "the heart and the word beside the column: {r:?}");
     assert!((1280.0 - r.right() - 24.0).abs() < 1.5 && r.top() >= 64.0 && r.top() < 100.0, "{r:?}");
     assert!(!h.state().fab().support_is_open());
     {
@@ -633,6 +634,8 @@ fn the_support_button_fits_beside_the_page_at_700_and_390_px() {
         let mut h = harness_at(w);
         let r = h.state().fab().rects().support.expect("support button");
         assert!(r.left() >= 0.0 && r.right() <= w, "{w}: {r:?}");
+        assert!((r.width() - 40.0).abs() < 0.5, "{w}: no room beside the column, so just the heart: {r:?}");
+        h.get_by_label("Support");
         h.state_mut().fab_mut().set_support_open(true);
         h.run();
         h.run();

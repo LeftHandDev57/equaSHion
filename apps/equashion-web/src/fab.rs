@@ -51,6 +51,8 @@ const PANEL_W: f32 = 340.0;
 const PANEL_BOTTOM: f32 = 136.0;
 const SUPPORT_TOP: f32 = 80.0;
 const SUPPORT_W: f32 = 104.0;
+/// The page column's widest (`COLUMN_MAX` in showcase.rs): the pill shows its word only beside it.
+const SUPPORT_COLUMN: f32 = 900.0;
 const SUPPORT_PANEL_W: f32 = 272.0;
 
 /// A kind of report, with raSHio's labels, hints and colours.
@@ -585,7 +587,11 @@ impl Fab {
         // Support: a pill with a heart and the word, top right under the header.
         let support_pos = pos2(screen.right() - margin, screen.top() + SUPPORT_TOP);
         let open = self.support_open;
-        let r = fab_area(ctx, "equashion-fab-support", support_pos, Align2::RIGHT_TOP, vec2(SUPPORT_W, SUB_BTN), |ui, rect| {
+        // The word only when the pill clears the page column (900 px, centred); otherwise just the
+        // heart in a 40 px square, as the old button was, so it never covers the palette tabs.
+        let wide = (screen.width() - SUPPORT_COLUMN) / 2.0 >= margin + SUPPORT_W + S8;
+        let size = if wide { vec2(SUPPORT_W, SUB_BTN) } else { vec2(SUB_BTN, SUB_BTN) };
+        let r = fab_area(ctx, "equashion-fab-support", support_pos, Align2::RIGHT_TOP, size, |ui, rect| {
             let r = ui.interact(rect, ui.id().with("btn"), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, SUPPORT_LABEL));
             // The ARIA of the web version: aria-expanded, and aria-controls while the panel is in
@@ -599,11 +605,15 @@ impl Fab {
             let fill = if open { p.control_active } else { hover_fill(&r, p.surface, p.control_hover, p.control_active) };
             ui.painter().rect_filled(rect, 12.0, fill);
             shadow_hint(ui, rect, 12.0);
-            let g = ui.painter().layout_no_wrap(SUPPORT_LABEL.to_string(), theme::semibold(13.0), p.text);
-            let heart_w = 14.0;
-            let x0 = rect.center().x - (heart_w + 6.0 + g.size().x) / 2.0;
-            heart_icon(ui, pos2(x0 + heart_w / 2.0, rect.center().y), p.accent);
-            ui.painter().galley(pos2(x0 + heart_w + 6.0, rect.center().y - g.size().y / 2.0).round(), g, p.text);
+            if wide {
+                let g = ui.painter().layout_no_wrap(SUPPORT_LABEL.to_string(), theme::semibold(13.0), p.text);
+                let heart_w = 14.0;
+                let x0 = rect.center().x - (heart_w + 6.0 + g.size().x) / 2.0;
+                heart_icon(ui, pos2(x0 + heart_w / 2.0, rect.center().y), p.accent);
+                ui.painter().galley(pos2(x0 + heart_w + 6.0, rect.center().y - g.size().y / 2.0).round(), g, p.text);
+            } else {
+                heart_icon(ui, rect.center(), p.accent);
+            }
             focus_ring(ui, &r, rect, 12, p);
             r.on_hover_text("Support equaSHion on Ko-fi").on_hover_cursor(egui::CursorIcon::PointingHand)
         });
